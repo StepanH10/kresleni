@@ -13,7 +13,8 @@ try {
   req.method = 'POST';
   req.headers = { apikey: KEY, 'Content-Type': 'application/json' };
   req.body = JSON.stringify({ p_token: TOKEN });
-  const drawing = await req.loadJSON();
+  // loadJSON na iOS odmítne samotný text, proto ruční parsování.
+  const drawing = JSON.parse(await req.loadString());
   if (typeof drawing === 'string') {
     image = Image.fromData(Data.fromBase64String(drawing.split(',')[1]));
     fm.writeImage(cache, image);

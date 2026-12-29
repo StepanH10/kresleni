@@ -36,7 +36,15 @@ async function runWidget(load, files = {}) {
     addText(t) { out.text = t; return { centerAlignText() {} }; }
   }
   const env = {
-    ListWidget, Request: class { loadJSON() { return load(); } },
+    ListWidget, // Jako iOS: loadJSON odmítne odpověď, která není objekt nebo pole.
+    Request: class {
+      async loadString() { return JSON.stringify(await load()); }
+      async loadJSON() {
+        const v = await load();
+        if (v === null || typeof v !== 'object') throw new Error('not in the correct format');
+        return v;
+      }
+    },
     FileManager: { local: () => ({
       joinPath: (x, y) => x + y, documentsDirectory: () => '/', fileExists: p => p in files,
       readImage: p => files[p], writeImage: (p, i) => { files[p] = i; } }) },
@@ -54,6 +62,7 @@ assert.equal(online.image, 'iVBORw0KGgo=');
 const offline = () => { throw new Error('offline'); };
 assert.equal((await runWidget(offline, online.files)).image, 'iVBORw0KGgo=');
 assert.equal((await runWidget(offline)).text, 'Zatím nic');
+assert.equal((await runWidget(async () => null)).text, 'Zatím nic');
 assert.equal((await runWidget(async () => ({ message: 'unknown token' }))).text, 'Zatím nic');
 console.log('OK');
 

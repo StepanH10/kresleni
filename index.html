@@ -122,7 +122,7 @@ if (token) {
   showPartner();
   document.onvisibilitychange = () => { if (!document.hidden) showPartner(); };
   // Načteno předem: Safari dovolí zapsat do schránky jen přímo po klepnutí.
-  fetch('widget.js').then(r => { if (!r.ok) throw 0; return r.text(); }).then(text => {
+  fetch('widget.js', { cache: 'no-cache' }).then(r => { if (!r.ok) throw 0; return r.text(); }).then(text => {
     widget = text.replace('__API__', API).replace('__KEY__', KEY)
       .replace('__TOKEN__', token).replace('__PAGE__', location.href);
     $('setup').disabled = false;
