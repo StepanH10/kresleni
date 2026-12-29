@@ -8,13 +8,14 @@
 <style>
   * { box-sizing: border-box; }
   body {
-    margin: 0 auto; min-height: 100dvh; max-width: min(520px, 62dvh);
-    padding: 20px; display: flex; flex-direction: column; justify-content: center; gap: 16px;
+    margin: 0 auto; min-height: 100dvh; max-width: min(520px, 54dvh);
+    padding: 20px; display: flex; flex-direction: column; justify-content: center; gap: 10px;
+    -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
     background: #f4f4f2; color: #1a1a1a; font: 16px/1.4 -apple-system, system-ui, sans-serif;
   }
   canvas, img { background: #fff; border-radius: 20px; }
   canvas { width: 100%; aspect-ratio: 1; touch-action: none; cursor: crosshair; }
-  img { width: 96px; height: 96px; align-self: center; }
+  #partner { width: 80px; height: 80px; align-self: center; }
   [hidden] { display: none; }
   .row { display: flex; justify-content: space-between; }
   button {
@@ -23,19 +24,55 @@
   }
   #send { background: #1a1a1a; color: #fff; }
   button:disabled { opacity: .4; }
-  #setup { align-self: center; color: #666; font-size: 14px; }
+  .links { justify-content: center; }
+  .links button { color: #666; font-size: 14px; }
+  .tools { display: flex; margin: 0; padding: 0; border: 0; }
+  .tools label { flex: 1; display: grid; place-items: center; min-height: 44px; cursor: pointer; font-size: 14px; }
+  #colors input {
+    appearance: none; width: 28px; height: 28px; margin: 0; border-radius: 50%;
+    background: var(--c); cursor: pointer;
+  }
+  #colors input:checked { box-shadow: 0 0 0 3px #f4f4f2, 0 0 0 5px #1a1a1a; }
+  #custom { --c: conic-gradient(red, yellow, lime, cyan, blue, magenta, red); }
+  #brushes input { position: absolute; opacity: 0; pointer-events: none; }
+  #brushes label { border-radius: 22px; color: #666; }
+  #brushes label:has(:checked) { background: #e2e2de; color: inherit; }
+  #brushes label:has(:focus-visible) { outline: 2px solid #1a1a1a; }
+  dialog {
+    width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; border: 0;
+    padding: 20px; background: #f4f4f2; color: inherit; overflow-y: auto;
+  }
+  dialog > * { max-width: 520px; margin-inline: auto; }
+  h1 { margin: 0; font-size: 20px; align-self: center; }
+  #list { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; padding: 16px 0; }
+  figure { margin: 0; }
+  figure img { display: block; width: 100%; }
+  figcaption { padding-top: 6px; color: #666; font-size: 14px; text-align: center; }
+  #more:not([hidden]) { display: block; }
   p { margin: 0; min-height: 1.4em; text-align: center; }
 </style>
 </head>
 <body>
 <img id="partner" alt="Poslední kresba od partnera" hidden>
 <canvas id="pad" width="800" height="800" role="img" aria-label="Plocha na kreslení"></canvas>
+<fieldset class="tools" id="colors" aria-label="Barva"></fieldset>
+<fieldset class="tools" id="brushes" aria-label="Štětec"></fieldset>
 <div class="row">
   <button id="clear">Smazat</button>
+  <button id="undo" disabled>Zpět</button>
   <button id="send" disabled>Odeslat</button>
 </div>
 <p id="status" role="status"></p>
-<button id="setup" disabled>Zkopírovat widget</button>
+<div class="row links">
+  <button id="history" disabled>Historie</button>
+  <button id="setup" disabled>Zkopírovat widget</button>
+</div>
+<dialog id="album" aria-labelledby="album-title">
+  <div class="row"><h1 id="album-title">Historie</h1><button id="close">Zavřít</button></div>
+  <div id="list"></div>
+  <p id="album-status" role="status"></p>
+  <button id="more" hidden>Načíst starší</button>
+</dialog>
 
 <script>
 const API = 'https://szuceppcdwvpowegegmj.supabase.co';
@@ -56,40 +93,106 @@ async function rpc(name, body) {
   return res.status === 204 ? null : res.json();
 }
 
-function clearPad() {
-  ctx.fillStyle = '#fff';
-  ctx.fillRect(0, 0, pad.width, pad.height);
-  $('send').disabled = true;
-}
-clearPad();
-ctx.lineWidth = 12;
-ctx.lineCap = ctx.lineJoin = 'round';
+const COLORS = [['Černá', '#1a1a1a'], ['Červená', '#e5383b'], ['Oranžová', '#f77f00'], ['Žlutá', '#ffd60a'],
+  ['Zelená', '#2a9d4a'], ['Modrá', '#1d6fe0'], ['Fialová', '#8e44ec']];
+const BRUSHES = {
+  'Pero': { width: 6 }, 'Fix': { width: 14 }, 'Štětec': { width: 36 },
+  'Zvýraznit': { width: 40, alpha: 0.35 }, 'Guma': { width: 50, color: '#fff' },
+};
+let color = COLORS[0][1], brush = BRUSHES['Fix'];
 
-let pen = null, last;
+function addRadio(group, name, checked, onPick) {
+  const label = document.createElement('label');
+  const input = document.createElement('input');
+  input.type = 'radio';
+  input.name = group;
+  input.checked = checked;
+  input.onchange = onPick;
+  input.setAttribute('aria-label', name);
+  label.append(input);
+  $(group).append(label);
+  return { label, input };
+}
+for (const [name, value] of COLORS) {
+  addRadio('colors', name, value === color, () => { color = value; }).input.style.setProperty('--c', value);
+}
+// Poslední kolečko otevře systémový výběr libovolné barvy.
+const custom = addRadio('colors', 'Vlastní barva', false, () => {}).input;
+const picker = document.createElement('input');
+custom.id = 'custom';
+picker.type = 'color';
+picker.tabIndex = -1;
+picker.setAttribute('aria-hidden', 'true');
+picker.style.cssText = 'position:absolute;width:1px;height:1px;opacity:0;pointer-events:none';
+custom.after(picker);
+custom.onclick = () => { color = picker.value; picker.click(); };
+picker.oninput = () => { color = picker.value; custom.style.setProperty('--c', color); };
+for (const name in BRUSHES) {
+  addRadio('brushes', name, BRUSHES[name] === brush, () => { brush = BRUSHES[name]; }).label.append(name);
+}
+
+// Hotové čáry leží v base, rozkreslená se překresluje celá, aby se zvýrazňovač nepřekrýval sám se sebou.
+const base = document.createElement('canvas');
+base.width = base.height = pad.width;
+const baseCtx = base.getContext('2d');
+let strokes = [], pen = null, current;
+
+function paint(target, s) {
+  target.save();
+  target.globalAlpha = s.alpha ?? 1;
+  target.strokeStyle = s.color;
+  target.lineWidth = s.width;
+  target.lineCap = target.lineJoin = 'round';
+  target.stroke(s.path);
+  target.restore();
+}
+function show() {
+  ctx.drawImage(base, 0, 0);
+  if (pen !== null) paint(ctx, current);
+}
+function rebuild() {
+  baseCtx.fillStyle = '#fff';
+  baseCtx.fillRect(0, 0, base.width, base.height);
+  for (const s of strokes) paint(baseCtx, s);
+  show();
+  $('undo').disabled = !strokes.length;
+  $('send').disabled = !token || !strokes.length;
+}
+rebuild();
+
 const point = e => {
   const r = pad.getBoundingClientRect();
   return [(e.clientX - r.left) * pad.width / r.width, (e.clientY - r.top) * pad.height / r.height];
 };
-function lineTo(p) {
-  ctx.beginPath();
-  ctx.moveTo(...last);
-  ctx.lineTo(...p);
-  ctx.stroke();
-  last = p;
-}
 pad.onpointerdown = e => {
-  if (pen !== null) return;
+  if (pen !== null || e.button !== 0) return;
+  e.preventDefault();
   pen = e.pointerId;
   pad.setPointerCapture(pen);
-  last = point(e);
-  lineTo(last);
+  current = { color, ...brush, path: new Path2D() };
+  const p = point(e);
+  current.path.moveTo(...p);
+  current.path.lineTo(...p);
   say('');
+  show();
+};
+pad.onpointermove = e => {
+  if (e.pointerId !== pen) return;
+  current.path.lineTo(...point(e));
+  show();
+};
+pad.onpointerup = pad.onpointercancel = e => {
+  if (e.pointerId !== pen) return;
+  pen = null;
+  strokes.push(current);
+  paint(baseCtx, current);
+  show();
+  $('undo').disabled = false;
   $('send').disabled = !token;
 };
-pad.onpointermove = e => { if (e.pointerId === pen) lineTo(point(e)); };
-pad.onpointerup = pad.onpointercancel = e => { if (e.pointerId === pen) pen = null; };
 
-$('clear').onclick = () => { clearPad(); say(''); };
+$('undo').onclick = () => { strokes.pop(); rebuild(); say(''); };
+$('clear').onclick = () => { strokes = []; rebuild(); say(''); };
 
 $('send').onclick = async () => {
   $('send').disabled = true;
@@ -110,6 +213,43 @@ async function showPartner() {
   } catch { say('Nepodařilo se načíst poslední kresbu.'); }
 }
 
+let oldest;
+async function loadHistory() {
+  $('more').hidden = true;
+  $('album-status').textContent = 'Načítám…';
+  try {
+    const items = await rpc('get_history', { p_before: oldest ?? null });
+    for (const { id, mine, image, sent_at } of items) {
+      const figure = document.createElement('figure');
+      const img = new Image();
+      const caption = document.createElement('figcaption');
+      const who = mine ? 'Já' : 'Partner';
+      const date = new Date(sent_at).toLocaleString('cs', { dateStyle: 'medium', timeStyle: 'short' });
+      img.src = image;
+      img.alt = `Kresba, ${who}`;
+      caption.textContent = `${who}, ${date}`;
+      figure.append(img, caption);
+      $('list').append(figure);
+      oldest = id;
+    }
+    $('album-status').textContent = oldest ? '' : 'Zatím tu nic není.';
+    $('more').hidden = items.length < 20;
+  } catch {
+    $('album-status').textContent = 'Nepodařilo se načíst historii.';
+    $('more').hidden = false;
+  }
+}
+$('history').onclick = () => {
+  $('album').showModal();
+  // Běžící načítání se nechá doběhnout, jinak by se kresby zdvojily.
+  if ($('album-status').textContent === 'Načítám…') return;
+  oldest = undefined;
+  $('list').replaceChildren();
+  loadHistory();
+};
+$('more').onclick = loadHistory;
+$('close').onclick = () => $('album').close();
+
 let widget;
 $('setup').onclick = async () => {
   try {
@@ -119,6 +259,7 @@ $('setup').onclick = async () => {
 };
 
 if (token) {
+  $('history').disabled = false;
   showPartner();
   document.onvisibilitychange = () => { if (!document.hidden) showPartner(); };
   // Načteno předem: Safari dovolí zapsat do schránky jen přímo po klepnutí.

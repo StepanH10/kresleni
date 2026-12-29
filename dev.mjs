@@ -13,6 +13,7 @@ const [a, b] = (await db.query('select token from pair')).rows.map(r => r.token)
 await db.exec('set role anon');
 const send = (t, img) => db.query('select send_drawing($1, $2)', [t, img]);
 const get = async t => (await db.query('select get_drawing($1) d', [t])).rows[0].d;
+const history = async (t, before = null) => (await db.query('select * from get_history($1, $2)', [t, before])).rows;
 const png = 'data:image/png;base64,iVBORw0KGgo=';
 const stranger = '00000000-0000-4000-8000-000000000000';
 
@@ -26,6 +27,18 @@ await assert.rejects(send(a, 'https://evil.example/x.png'), /invalid image/);
 await assert.rejects(send(a, null), /invalid image/);
 await assert.rejects(send(a, png + 'A'.repeat(1000001)), /invalid image/);
 await assert.rejects(db.query('select * from pair'), /permission denied/);
+await assert.rejects(db.query('select * from drawings'), /permission denied/);
+
+// Historie: obě strany, od nejnovější, stránkování bez děr.
+await assert.rejects(history(stranger), /unknown token/);
+const second = png.replace('=', 'A');
+await send(b, second);
+assert.equal(await get(a), second);
+assert.deepEqual((await history(a)).map(h => [h.mine, h.image]), [[false, second], [true, png]]);
+for (let i = 0; i < 20; i++) await send(a, png);
+const page1 = await history(b), page2 = await history(b, page1.at(-1).id);
+assert.equal(page1.length, 20);
+assert.deepEqual(page2.map(h => h.image), [second, png]);
 
 // Widget v napodobenině Scriptable: online, offline s cache, první spuštění.
 async function runWidget(load, files = {}, runsInWidget = true, denied = false) {
@@ -93,9 +106,10 @@ if (process.argv[2] === 'serve') {
     let raw = '';
     for await (const chunk of req) raw += chunk;
     try {
-      const { p_token, p_image } = JSON.parse(raw);
+      const { p_token, p_image, p_before } = JSON.parse(raw);
       if (req.url.endsWith('/send_drawing')) { await send(p_token, p_image); return res.writeHead(204).end(); }
-      reply(200, 'application/json', JSON.stringify(await get(p_token)));
+      reply(200, 'application/json', JSON.stringify(req.url.endsWith('/get_history')
+        ? await history(p_token, p_before) : await get(p_token)));
     } catch (e) { reply(400, 'application/json', JSON.stringify({ message: e.message })); }
   }).listen(port, '127.0.0.1', () => console.log(`A: ${origin}/#${a}\nB: ${origin}/#${b}`));
 } else await db.close();
