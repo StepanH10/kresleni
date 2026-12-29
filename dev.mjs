@@ -9,7 +9,8 @@ const read = f => readFileSync(new URL(f, import.meta.url), 'utf8');
 const db = new PGlite();
 await db.exec('create role anon; create role authenticated;');
 await db.exec(read('schema.sql'));
-const [a, b] = (await db.query('select token from pair')).rows.map(r => r.token);
+await db.exec('insert into pair (pair_id) values (2), (2)');
+const [a, b, c, d] = (await db.query('select token from pair order by pair_id')).rows.map(r => r.token);
 await db.exec('set role anon');
 const send = (t, img) => db.query('select send_drawing($1, $2)', [t, img]);
 const get = async t => (await db.query('select get_drawing($1) d', [t])).rows[0].d;
@@ -39,6 +40,18 @@ for (let i = 0; i < 20; i++) await send(a, png);
 const page1 = await history(b), page2 = await history(b, page1.at(-1).id);
 assert.equal(page1.length, 20);
 assert.deepEqual(page2.map(h => h.image), [second, png]);
+
+// Druhý pár nevidí do prvního a naopak.
+assert.equal(await get(c), null);
+assert.deepEqual(await history(c), []);
+const theirs = png.replace('=', 'B');
+await send(c, theirs);
+assert.equal(await get(d), theirs);
+assert.equal(await get(c), null);
+assert.equal(await get(a), second);
+assert.equal(await get(b), png);
+assert.deepEqual((await history(d)).map(h => [h.mine, h.image]), [[false, theirs]]);
+assert.ok((await history(a)).every(h => h.image !== theirs));
 
 // Widget v napodobenině Scriptable: online, offline s cache, první spuštění.
 async function runWidget(load, files = {}, runsInWidget = true, denied = false) {
