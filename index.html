@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>Kreslení</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0 auto; min-height: 100dvh; max-width: min(520px, 62dvh);
+    padding: 20px; display: flex; flex-direction: column; justify-content: center; gap: 16px;
+    background: #f4f4f2; color: #1a1a1a; font: 16px/1.4 -apple-system, system-ui, sans-serif;
+  }
+  canvas, img { background: #fff; border-radius: 20px; }
+  canvas { width: 100%; aspect-ratio: 1; touch-action: none; cursor: crosshair; }
+  img { width: 96px; height: 96px; align-self: center; }
+  [hidden] { display: none; }
+  .row { display: flex; justify-content: space-between; }
+  button {
+    min-height: 44px; padding: 0 20px; border: 0; border-radius: 22px;
+    background: none; color: inherit; font: inherit; cursor: pointer;
+  }
+  #send { background: #1a1a1a; color: #fff; }
+  button:disabled { opacity: .4; }
+  #setup { align-self: center; color: #666; font-size: 14px; }
+  p { margin: 0; min-height: 1.4em; text-align: center; }
+</style>
+</head>
+<body>
+<img id="partner" alt="Poslední kresba od partnera" hidden>
+<canvas id="pad" width="800" height="800" role="img" aria-label="Plocha na kreslení"></canvas>
+<div class="row">
+  <button id="clear">Smazat</button>
+  <button id="send" disabled>Odeslat</button>
+</div>
+<p id="status" role="status"></p>
+<button id="setup" disabled>Zkopírovat widget</button>
+
+<script>
+const API = 'https://szuceppcdwvpowegegmj.supabase.co';
+const KEY = 'sb_publishable_id_JIkooU4v489cqR5Dm0w_qVBJGP93';
+const token = location.hash.slice(1);
+window.onhashchange = () => location.reload();
+const $ = id => document.getElementById(id);
+const pad = $('pad'), ctx = pad.getContext('2d');
+const say = text => { $('status').textContent = text; };
+
+async function rpc(name, body) {
+  const res = await fetch(`${API}/rest/v1/rpc/${name}`, {
+    method: 'POST',
+    headers: { apikey: KEY, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ p_token: token, ...body }),
+  });
+  if (!res.ok) throw new Error(await res.text());
+  return res.status === 204 ? null : res.json();
+}
+
+function clearPad() {
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, pad.width, pad.height);
+  $('send').disabled = true;
+}
+clearPad();
+ctx.lineWidth = 12;
+ctx.lineCap = ctx.lineJoin = 'round';
+
+let pen = null, last;
+const point = e => {
+  const r = pad.getBoundingClientRect();
+  return [(e.clientX - r.left) * pad.width / r.width, (e.clientY - r.top) * pad.height / r.height];
+};
+function lineTo(p) {
+  ctx.beginPath();
+  ctx.moveTo(...last);
+  ctx.lineTo(...p);
+  ctx.stroke();
+  last = p;
+}
+pad.onpointerdown = e => {
+  if (pen !== null) return;
+  pen = e.pointerId;
+  pad.setPointerCapture(pen);
+  last = point(e);
+  lineTo(last);
+  say('');
+  $('send').disabled = !token;
+};
+pad.onpointermove = e => { if (e.pointerId === pen) lineTo(point(e)); };
+pad.onpointerup = pad.onpointercancel = e => { if (e.pointerId === pen) pen = null; };
+
+$('clear').onclick = () => { clearPad(); say(''); };
+
+$('send').onclick = async () => {
+  $('send').disabled = true;
+  say('Odesílám…');
+  try {
+    await rpc('send_drawing', { p_image: pad.toDataURL('image/png') });
+    say('Odesláno');
+  } catch {
+    say('Nepodařilo se odeslat. Zkus to znovu.');
+    $('send').disabled = false;
+  }
+};
+
+async function showPartner() {
+  try {
+    const drawing = await rpc('get_drawing');
+    if (drawing) { $('partner').src = drawing; $('partner').hidden = false; }
+  } catch { say('Nepodařilo se načíst poslední kresbu.'); }
+}
+
+let widget;
+$('setup').onclick = async () => {
+  try {
+    await navigator.clipboard.writeText(widget);
+    say('Zkopírováno. Vlož to do Scriptable jako nový skript.');
+  } catch { say('Kopírování se nepovedlo.'); }
+};
+
+if (token) {
+  showPartner();
+  document.onvisibilitychange = () => { if (!document.hidden) showPartner(); };
+  // Načteno předem: Safari dovolí zapsat do schránky jen přímo po klepnutí.
+  fetch('widget.js').then(r => { if (!r.ok) throw 0; return r.text(); }).then(text => {
+    widget = text.replace('__API__', API).replace('__KEY__', KEY)
+      .replace('__TOKEN__', token).replace('__PAGE__', location.href);
+    $('setup').disabled = false;
+  }).catch(() => say('Nepodařilo se načíst widget.'));
+} else say('Otevři stránku přes svůj osobní odkaz.');
+</script>
+</body>
+</html>
