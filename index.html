@@ -32,8 +32,15 @@
     appearance: none; width: 28px; height: 28px; margin: 0; border-radius: 50%;
     background: var(--c); cursor: pointer;
   }
-  #colors input:checked { box-shadow: 0 0 0 3px #f4f4f2, 0 0 0 5px #1a1a1a; }
-  #custom { --c: conic-gradient(red, yellow, lime, cyan, blue, magenta, red); }
+  #colors input:checked, #custom.on { box-shadow: 0 0 0 3px #f4f4f2, 0 0 0 5px #1a1a1a; }
+  #colors #custom {
+    --c: radial-gradient(var(--picked, transparent) 50%, transparent 55%),
+      conic-gradient(red, yellow, lime, cyan, blue, magenta, red);
+    -webkit-appearance: none; padding: 0; border: 0;
+  }
+  #custom::-webkit-color-swatch-wrapper { padding: 0; }
+  #custom::-webkit-color-swatch { opacity: 0; border: 0; }
+  #custom::-moz-color-swatch { opacity: 0; border: 0; }
   #brushes input { position: absolute; opacity: 0; pointer-events: none; }
   #brushes label { border-radius: 22px; color: #666; }
   #brushes label:has(:checked) { background: #e2e2de; color: inherit; }
@@ -116,17 +123,22 @@ function addRadio(group, name, checked, onPick) {
 for (const [name, value] of COLORS) {
   addRadio('colors', name, value === color, () => { color = value; }).input.style.setProperty('--c', value);
 }
-// Poslední kolečko otevře systémový výběr libovolné barvy.
-const custom = addRadio('colors', 'Vlastní barva', false, () => {}).input;
-const picker = document.createElement('input');
+// Duhové kolečko je přímo systémový výběr barvy: otevření přes skryté políčko Safari blokuje.
+const custom = document.createElement('input');
+custom.type = 'color';
 custom.id = 'custom';
-picker.type = 'color';
-picker.tabIndex = -1;
-picker.setAttribute('aria-hidden', 'true');
-picker.style.cssText = 'position:absolute;width:1px;height:1px;opacity:0;pointer-events:none';
-custom.after(picker);
-custom.onclick = () => { color = picker.value; picker.click(); };
-picker.oninput = () => { color = picker.value; custom.style.setProperty('--c', color); };
+custom.value = '#ff4fa3';
+custom.setAttribute('aria-label', 'Vlastní barva');
+custom.onclick = custom.oninput = () => {
+  color = custom.value;
+  custom.style.setProperty('--picked', color);
+  custom.classList.add('on');
+  for (const radio of document.querySelectorAll('[name=colors]')) radio.checked = false;
+};
+const customLabel = document.createElement('label');
+customLabel.append(custom);
+$('colors').append(customLabel);
+$('colors').addEventListener('change', e => { if (e.target !== custom) custom.classList.remove('on'); });
 for (const name in BRUSHES) {
   addRadio('brushes', name, BRUSHES[name] === brush, () => { brush = BRUSHES[name]; }).label.append(name);
 }
