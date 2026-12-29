@@ -13,8 +13,10 @@
     -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
     background: #f4f4f2; color: #1a1a1a; font: 16px/1.4 -apple-system, system-ui, sans-serif;
   }
-  canvas, img { background: #fff; border-radius: 20px; }
-  canvas { width: 100%; aspect-ratio: 1; touch-action: none; cursor: crosshair; }
+  #board, img { background: #fff; border-radius: 20px; }
+  #board { width: 100%; aspect-ratio: 1; overflow: hidden; }
+  canvas { display: block; width: 100%; height: 100%; transform-origin: 0 0; touch-action: none; cursor: crosshair; }
+  #size { width: 100%; height: 44px; margin: 0; accent-color: #1a1a1a; }
   #partner { width: 80px; height: 80px; align-self: center; }
   [hidden] { display: none; }
   .row { display: flex; justify-content: space-between; }
@@ -61,9 +63,10 @@
 </head>
 <body>
 <img id="partner" alt="Poslední kresba od partnera" hidden>
-<canvas id="pad" width="800" height="800" role="img" aria-label="Plocha na kreslení"></canvas>
+<div id="board"><canvas id="pad" width="800" height="800" role="img" aria-label="Plocha na kreslení"></canvas></div>
 <fieldset class="tools" id="colors" aria-label="Barva"></fieldset>
 <fieldset class="tools" id="brushes" aria-label="Štětec"></fieldset>
+<input type="range" id="size" min="3" max="90" aria-label="Velikost">
 <div class="row">
   <button id="clear">Smazat</button>
   <button id="undo" disabled>Zpět</button>
@@ -102,8 +105,22 @@ async function rpc(name, body) {
 
 const COLORS = [['Černá', '#1a1a1a'], ['Červená', '#e5383b'], ['Oranžová', '#f77f00'], ['Žlutá', '#ffd60a'],
   ['Zelená', '#2a9d4a'], ['Modrá', '#1d6fe0'], ['Fialová', '#8e44ec']];
+// Zrno textury: náhodně děravá dlaždice, která se obarví a použije jako výplň čáry.
+function grain(radius, coverage) {
+  const tile = document.createElement('canvas');
+  tile.width = tile.height = 240;
+  const t = tile.getContext('2d');
+  // Kolik náhodných teček (poloměr 0 až radius) pokryje danou část plochy.
+  const dots = -Math.log(1 - coverage) * 240 * 240 / (Math.PI * radius * radius / 3);
+  for (let i = 0; i < dots; i++) {
+    t.beginPath();
+    t.arc(Math.random() * 240, Math.random() * 240, Math.random() * radius, 0, 2 * Math.PI);
+    t.fill();
+  }
+  return tile;
+}
 const BRUSHES = {
-  'Pero': { width: 6 }, 'Fix': { width: 14 }, 'Štětec': { width: 36 },
+  'Fix': { width: 14 }, 'Pastelka': { width: 24, grain: grain(2, 0.7) }, 'Křída': { width: 36, grain: grain(4.5, 0.6) },
   'Zvýraznit': { width: 40, alpha: 0.35 }, 'Guma': { width: 50, color: '#fff' },
 };
 let color = COLORS[0][1], brush = BRUSHES['Fix'];
@@ -140,8 +157,14 @@ customLabel.append(custom);
 $('colors').append(customLabel);
 $('colors').addEventListener('change', e => { if (e.target !== custom) custom.classList.remove('on'); });
 for (const name in BRUSHES) {
-  addRadio('brushes', name, BRUSHES[name] === brush, () => { brush = BRUSHES[name]; }).label.append(name);
+  addRadio('brushes', name, BRUSHES[name] === brush, () => {
+    brush = BRUSHES[name];
+    $('size').value = brush.width;
+  }).label.append(name);
 }
+// Každý štětec si pamatuje svou velikost.
+$('size').value = brush.width;
+$('size').oninput = () => { brush.width = Number($('size').value); };
 
 // Hotové čáry leží v base, rozkreslená se překresluje celá, aby se zvýrazňovač nepřekrýval sám se sebou.
 const base = document.createElement('canvas');
@@ -149,10 +172,20 @@ base.width = base.height = pad.width;
 const baseCtx = base.getContext('2d');
 let strokes = [], pen = null, current;
 
+function textured({ grain, color }) {
+  const tile = document.createElement('canvas');
+  tile.width = tile.height = grain.width;
+  const t = tile.getContext('2d');
+  t.drawImage(grain, 0, 0);
+  t.globalCompositeOperation = 'source-in';
+  t.fillStyle = color;
+  t.fillRect(0, 0, tile.width, tile.height);
+  return t.createPattern(tile, 'repeat');
+}
 function paint(target, s) {
   target.save();
   target.globalAlpha = s.alpha ?? 1;
-  target.strokeStyle = s.color;
+  target.strokeStyle = s.ink;
   target.lineWidth = s.width;
   target.lineCap = target.lineJoin = 'round';
   target.stroke(s.path);
@@ -176,12 +209,50 @@ const point = e => {
   const r = pad.getBoundingClientRect();
   return [(e.clientX - r.left) * pad.width / r.width, (e.clientY - r.top) * pad.height / r.height];
 };
+function finishStroke() {
+  pen = null;
+  strokes.push(current);
+  paint(baseCtx, current);
+  show();
+  $('undo').disabled = false;
+  $('send').disabled = !token;
+}
+
+// Přiblížení posouvá jen zobrazení plátna, kresba zůstává stejná.
+const fingers = new Map();
+let zoom = 1, panX = 0, panY = 0, pinch = null;
+function setView(k, x, y) {
+  const w = $('board').clientWidth;
+  zoom = k;
+  panX = Math.min(0, Math.max(w * (1 - k), x));
+  panY = Math.min(0, Math.max(w * (1 - k), y));
+  pad.style.transform = `translate(${panX}px, ${panY}px) scale(${zoom})`;
+}
+const clampZoom = k => Math.min(6, Math.max(1, k));
+function twoFingers() {
+  const [[x1, y1], [x2, y2]] = [...fingers.values()];
+  const r = $('board').getBoundingClientRect();
+  return { x: (x1 + x2) / 2 - r.left, y: (y1 + y2) / 2 - r.top, gap: Math.hypot(x1 - x2, y1 - y2) || 1 };
+}
+
 pad.onpointerdown = e => {
-  if (pen !== null || e.button !== 0) return;
+  if (e.button !== 0) return;
   e.preventDefault();
+  fingers.set(e.pointerId, [e.clientX, e.clientY]);
+  pad.setPointerCapture(e.pointerId);
+  if (fingers.size === 2) {
+    // Tečka od prvního prstu se zahodí, rozkreslená čára zůstane.
+    if (pen !== null && current.moves > 5) finishStroke();
+    pen = null;
+    show();
+    const { x, y, gap } = twoFingers();
+    pinch = { gap, zoom, x: (x - panX) / zoom, y: (y - panY) / zoom };
+    return;
+  }
+  if (pinch || fingers.size > 1) return;
   pen = e.pointerId;
-  pad.setPointerCapture(pen);
-  current = { color, ...brush, path: new Path2D() };
+  current = { color, ...brush, path: new Path2D(), moves: 0 };
+  current.ink = current.grain ? textured(current) : current.color;
   const p = point(e);
   current.path.moveTo(...p);
   current.path.lineTo(...p);
@@ -189,19 +260,36 @@ pad.onpointerdown = e => {
   show();
 };
 pad.onpointermove = e => {
-  if (e.pointerId !== pen) return;
-  current.path.lineTo(...point(e));
-  show();
+  if (!fingers.has(e.pointerId)) return;
+  fingers.set(e.pointerId, [e.clientX, e.clientY]);
+  if (pinch) {
+    if (fingers.size < 2) return;
+    const { x, y, gap } = twoFingers();
+    const k = clampZoom(pinch.zoom * gap / pinch.gap);
+    setView(k, x - pinch.x * k, y - pinch.y * k);
+  } else if (e.pointerId === pen) {
+    current.path.lineTo(...point(e));
+    current.moves++;
+    show();
+  }
 };
 pad.onpointerup = pad.onpointercancel = e => {
-  if (e.pointerId !== pen) return;
-  pen = null;
-  strokes.push(current);
-  paint(baseCtx, current);
-  show();
-  $('undo').disabled = false;
-  $('send').disabled = !token;
+  fingers.delete(e.pointerId);
+  // Po přiblížení se kreslí až po zvednutí všech prstů.
+  if (!fingers.size) pinch = null;
+  if (e.pointerId === pen) finishStroke();
 };
+// Trackpad na Macu: sevření přijde jako kolečko s ctrl, dva prsty posouvají přiblížené plátno.
+pad.addEventListener('wheel', e => {
+  if (!e.ctrlKey && zoom === 1) return;
+  e.preventDefault();
+  if (!e.ctrlKey) return setView(zoom, panX - e.deltaX, panY - e.deltaY);
+  const r = $('board').getBoundingClientRect();
+  const x = e.clientX - r.left, y = e.clientY - r.top;
+  const k = clampZoom(zoom * Math.exp(-e.deltaY / 100));
+  setView(k, x - (x - panX) / zoom * k, y - (y - panY) / zoom * k);
+}, { passive: false });
+onresize = () => setView(1, 0, 0);
 
 $('undo').onclick = () => { strokes.pop(); rebuild(); say(''); };
 $('clear').onclick = () => { strokes = []; rebuild(); say(''); };
