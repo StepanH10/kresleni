@@ -5,25 +5,41 @@ const TOKEN = '__TOKEN__';
 const PAGE = '__PAGE__';
 
 const fm = FileManager.local();
-const cache = fm.joinPath(fm.documentsDirectory(), 'kresba.png');
+const cache = fm.joinPath(fm.documentsDirectory(), 'kresba.txt');
 
-let image = null;
+async function notify(body) {
+  const n = new Notification();
+  n.title = 'Kreslení';
+  n.body = body;
+  n.openURL = PAGE;
+  // Náskok, aby se widget stihl překreslit dřív, než notifikace přijde.
+  n.setTriggerDate(new Date(Date.now() + 10 * 1000));
+  await n.schedule();
+}
+
+// Bez signálu zůstane vidět poslední stažená kresba.
+let drawing = fm.fileExists(cache) ? fm.readString(cache) : null;
 try {
   const req = new Request(`${API}/rest/v1/rpc/get_drawing`);
   req.method = 'POST';
   req.headers = { apikey: KEY, 'Content-Type': 'application/json' };
   req.body = JSON.stringify({ p_token: TOKEN });
   // loadJSON na iOS odmítne samotný text, proto ruční parsování.
-  const drawing = JSON.parse(await req.loadString());
-  if (typeof drawing === 'string') {
-    image = Image.fromData(Data.fromBase64String(drawing.split(',')[1]));
-    fm.writeImage(cache, image);
+  const fresh = JSON.parse(await req.loadString());
+  if (typeof fresh === 'string' && fresh !== drawing) {
+    drawing = fresh;
+    // Ukládá jen widget, aby ruční spuštění nespolklo jeho notifikaci.
+    if (config.runsInWidget) {
+      fm.writeString(cache, fresh);
+      await notify('Máš novou kresbu');
+    }
   }
+  // Ruční spuštění vyvolá dotaz na povolení, z widgetu se iOS nezeptá.
+  if (!config.runsInWidget) await notify('Takhle ti přijde nová kresba');
 } catch (e) {
   console.error(e);
 }
-// Bez signálu zůstane vidět poslední stažená kresba.
-if (!image && fm.fileExists(cache)) image = fm.readImage(cache);
+const image = drawing && Image.fromData(Data.fromBase64String(drawing.split(',')[1]));
 
 const w = new ListWidget();
 w.backgroundColor = Color.white();

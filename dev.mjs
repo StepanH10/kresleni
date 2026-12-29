@@ -28,12 +28,13 @@ await assert.rejects(send(a, png + 'A'.repeat(1000001)), /invalid image/);
 await assert.rejects(db.query('select * from pair'), /permission denied/);
 
 // Widget v napodobenině Scriptable: online, offline s cache, první spuštění.
-async function runWidget(load, files = {}) {
-  const out = { files };
+async function runWidget(load, files = {}, runsInWidget = true, denied = false) {
+  const out = { files, notes: [] };
   class ListWidget {
     setPadding() {}
     addImage(i) { out.image = i; return { centerAlignImage() {}, applyFittingContentMode() {} }; }
     addText(t) { out.text = t; return { centerAlignText() {} }; }
+    async presentSmall() { out.widget = this; }
   }
   const env = {
     ListWidget, // Jako iOS: loadJSON odmítne odpověď, která není objekt nebo pole.
@@ -47,9 +48,13 @@ async function runWidget(load, files = {}) {
     },
     FileManager: { local: () => ({
       joinPath: (x, y) => x + y, documentsDirectory: () => '/', fileExists: p => p in files,
-      readImage: p => files[p], writeImage: (p, i) => { files[p] = i; } }) },
+      readString: p => files[p], writeString: (p, s) => { files[p] = s; } }) },
     Data: { fromBase64String: s => s }, Image: { fromData: d => d },
-    Color: { white() {}, gray() {} }, config: { runsInWidget: true },
+    Color: { white() {}, gray() {} }, config: { runsInWidget },
+    Notification: class {
+      setTriggerDate() {}
+      async schedule() { if (denied) throw new Error('denied'); out.notes.push(this.body); }
+    },
     Script: { setWidget: w => { out.widget = w; }, complete() {} }, console: { error() {} },
   };
   const Fn = Object.getPrototypeOf(async () => {}).constructor;
@@ -64,6 +69,18 @@ assert.equal((await runWidget(offline, online.files)).image, 'iVBORw0KGgo=');
 assert.equal((await runWidget(offline)).text, 'Zatím nic');
 assert.equal((await runWidget(async () => null)).text, 'Zatím nic');
 assert.equal((await runWidget(async () => ({ message: 'unknown token' }))).text, 'Zatím nic');
+// Notifikace: jednou za novou kresbu, ne za stejnou ani offline.
+const other = 'data:image/png;base64,AAAA';
+const files = {};
+const notes = async (...a) => (await runWidget(...a)).notes;
+assert.deepEqual(await notes(async () => png, files), ['Máš novou kresbu']);
+assert.deepEqual(await notes(async () => png, files), []);
+assert.deepEqual(await notes(offline, files), []);
+const manual = await runWidget(async () => other, files, false);
+assert.deepEqual(manual.notes, ['Takhle ti přijde nová kresba']);
+assert.equal(manual.image, 'AAAA');
+assert.deepEqual(await notes(async () => other, files), ['Máš novou kresbu']);
+assert.equal((await runWidget(async () => png, {}, true, true)).image, 'iVBORw0KGgo=');
 console.log('OK');
 
 if (process.argv[2] === 'serve') {
